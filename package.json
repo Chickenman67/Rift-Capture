@@ -1,0 +1,19 @@
+{
+  "name": "riftcapture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rift Capture - automatically records League of Legends Summoner's Rift gameplay with OBS Studio.",
+  "type": "module",
+  "main": "RiftCapture.mjs",
+  "scripts": {
+    "start": "node RiftCapture.mjs",
+    "check": "node RiftCapture.mjs --check",
+    "enable-obs": "node RiftCapture.mjs --enable-obs-websocket",
+    "start:background": "powershell -NoProfile -ExecutionPolicy Bypass -File start-watcher.ps1",
+    "stop:background": "powershell -NoProfile -ExecutionPolicy Bypass -File stop-watcher.ps1",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,14 @@
+# Runtime files
+logs/
+watcher.pid
+watcher.stop
+
+# Machine-specific shortcut (create your own; see README)
+*.lnk
+
+# Build/test artifacts
+node_modules/
+icon-preview.png
+*.bak-*
+Thumbs.db
+.DS_Store
