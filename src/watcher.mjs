@@ -174,6 +174,7 @@ export class CaptureWatcher {
 
   async run() {
     this.log('Watcher armed. Waiting for a Summoner\'s Rift game to start...');
+    this._launchObsAtStartup();
     while (!this._stopping && !this.shouldStop()) {
       let delay;
       this._tickPromise = this.tick();
@@ -464,6 +465,36 @@ export class CaptureWatcher {
     }
 
     await this._attemptStop();
+  }
+
+  /**
+   * Launches OBS as soon as the watcher starts so it can boot while Rift Capture waits
+   * for a game, instead of waiting for the loading screen. Not awaited: the poll loop
+   * keeps running while OBS launches.
+   */
+  _launchObsAtStartup() {
+    const cfg = this.config;
+    if (!cfg.autoLaunchObs) return;
+    this._startupLaunch = (async () => {
+      try {
+        const result = await this.obs.launchIfNeeded();
+        if (result?.launched) {
+          this._clearThrottled('start-error');
+          this.log('OBS is starting in the background at startup; waiting for a game.');
+        }
+      } catch (err) {
+        this._obsWarmed = false;
+        const launchFailure = err.code === 'OBS_LAUNCH_CANCELLED' || err.code === 'OBS_LAUNCH_FAILED';
+        this.nextStartAttemptAt = this.now() + (launchFailure ? 20000 : cfg.startRetryMs);
+        this._logThrottled(
+          'start-error',
+          `Could not connect to OBS at startup: ${err.message}${launchFailure ? ' Will retry in 20s.' : ''}`,
+          5000,
+        );
+      }
+    })().finally(() => {
+      this._startupLaunch = null;
+    });
   }
 
   /** Connects to OBS (launching it when allowed), backing off on failure. */

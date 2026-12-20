@@ -16,6 +16,7 @@ No npm dependencies are needed: Node.js 22+ (tested on v24.22.2) has the require
 Double-click a **Rift Capture** shortcut (see the note under [Files](#files) for how to create one), or double-click `Launch Rift Capture.vbs` in the project folder. It starts the hidden PowerShell/WinForms window with no console flash.
 
 - The window starts the Node watcher hidden and arms it. Leave it open (it can be minimized to the taskbar) while you play.
+- If `autoLaunchObs` is `true`, OBS is launched in the background as soon as the watcher starts, so it can finish booting while you wait for a game.
 - Only one copy can run: a second launch brings the existing window to the front instead of starting a second watcher.
 - **Open Recordings** opens OBS's recording folder (read from the OBS profile's `RecFilePath`).
 - **Stop & Exit** or the window's close button asks the watcher to stop gracefully. If a recording is active, OBS stops and saves it first. The window shows `STOPPING...` while this happens and closes when the watcher has exited.
@@ -97,7 +98,9 @@ Recording starts as soon as **all** of these hold on a poll (`pollIntervalMs`, 3
 
 Why `GameStart` is required: during the loading screen the Live API can already answer with a small, frozen `gameTime` (for example `0.036`) while `/liveclientdata/eventdata` is empty; `GameStart` appears once the game clock starts running. Checking only `gameTime > 0` would start the recording on the loading screen. Because `GameStart` is an unambiguous gameplay signal, no extra confirmation poll is needed: recording starts on the same poll that first sees it.
 
-**Loading-screen warm-up:** once the Live API identifies a target game but `GameStart` has not arrived yet, the watcher uses the loading screen to get OBS ready: it connects to OBS WebSocket (launching OBS if `autoLaunchObs` is `true` and OBS is not running) and verifies that scene `lol` exists. The scene is not switched yet. The connection is kept open, so when `GameStart` arrives the watcher only switches to scene `lol` if needed, calls `StartRecord`, and waits for OBS's `RecordStateChanged` (STARTED) event (with a short-backoff `GetRecordStatus` fallback) instead of sleeping before the first status check.
+**OBS startup pre-launch:** when the watcher starts, it checks whether OBS is running and, if `autoLaunchObs` is `true` and OBS is not running, launches it immediately in the background. The wait for a game is not blocked, so OBS can finish booting before the loading screen even begins.
+
+**Loading-screen warm-up:** once the Live API identifies a target game but `GameStart` has not arrived yet, the watcher uses the loading screen to get OBS ready: it connects to OBS WebSocket (launching OBS if `autoLaunchObs` is `true` and OBS is still not running, for example if it was closed after startup) and verifies that scene `lol` exists. The scene is not switched yet. The connection is kept open, so when `GameStart` arrives the watcher only switches to scene `lol` if needed, calls `StartRecord`, and waits for OBS's `RecordStateChanged` (STARTED) event (with a short-backoff `GetRecordStatus` fallback) instead of sleeping before the first status check.
 
 **Responsive stop flag:** while sleeping between ticks (for example the 2 s idle poll) the watcher checks the stop flag every 200 ms, so closing the window is noticed promptly instead of waiting for the next tick.
 
@@ -159,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-icon.ps1 -Prev
 
 - OBS WebSocket is enabled in `%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json` (port `4455`, auth required, existing password kept). The `--enable-obs-websocket` helper saves a timestamped backup (`config.json.bak-...`) next to it. Rift Capture reads the password from that OBS config at runtime; no password is stored in this project, its logs, or its window.
 - The watcher uses OBS's configured recording output, so files go wherever OBS is configured to record (the profile's `RecFilePath`), using the existing filename format and MKV settings.
-- If `obs64.exe` is flagged to run as administrator (the Windows "Run as administrator" compatibility setting), then when OBS is **not** already running at a game's loading screen (or when recording starts), the watcher's auto-launch goes through `Start-Process -Verb RunAs` and Windows shows a UAC confirmation prompt (the desktop window stays responsive and shows `STARTING OBS`). To avoid prompts, either keep OBS running minimized to tray before playing, or run the watcher itself from an elevated terminal. When OBS is already running, no elevation is needed for the watcher to control it.
+- If `obs64.exe` is flagged to run as administrator (the Windows "Run as administrator" compatibility setting), then when OBS is **not** already running at Rift Capture startup, at a game's loading screen, or when recording starts, the watcher's auto-launch goes through `Start-Process -Verb RunAs` and Windows shows a UAC confirmation prompt (the desktop window stays responsive and shows `STARTING OBS`). To avoid prompts, run Rift Capture itself as administrator, keep OBS running minimized to tray before playing, or run the watcher from an elevated terminal. When OBS is already running, no elevation is needed for the watcher to control it.
 - `--enable-obs-websocket` refuses to run while OBS is open, because OBS rewrites its config on exit.
 
 ## Configuration (`config.json`)
@@ -171,7 +174,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-icon.ps1 -Prev
 | `obsProcessName` | `"obs64.exe"` | OBS process name |
 | `obsExePath` | `%ProgramFiles%\obs-studio\bin\64bit\obs64.exe` | OBS executable used for auto-launch (computed default; override if OBS is installed elsewhere) |
 | `minimizeObsToTray` | `true` | Pass `--minimize-to-tray` when launching OBS |
-| `autoLaunchObs` | `true` | Launch OBS if it is not running (prepared during the loading screen of a target game, or when recording starts) |
+| `autoLaunchObs` | `true` | Launch OBS in the background if it is not running when the watcher starts (and again during the loading screen or when recording starts if needed) |
 | `launchObsTimeoutMs` | `45000` | How long to wait for OBS WebSocket after launch |
 | `obsWebSocketUrl` | derived | Optional URL override; default `ws://127.0.0.1:<port from OBS config>` |
 | `liveApiProtocol` / `liveApiHost` / `liveApiPort` | `https` / `127.0.0.1` / `2999` | Live Client Data API address |
@@ -197,8 +200,9 @@ Environment overrides: `RIFT_CAPTURE_CONFIG` (alternate config path; the legacy 
 npm test
 ```
 
-26 tests cover the obs-websocket auth vector and client (against a minimal mock obs-websocket v5 server), the Live API client (parallel requests, kept-alive connection reuse, retry on a closed socket), and the watcher state machine end-to-end against a mock Live API and mock OBS:
+28 tests cover the obs-websocket auth vector and client (against a minimal mock obs-websocket v5 server), the Live API client (parallel requests, kept-alive connection reuse, retry on a closed socket), and the watcher state machine end-to-end against a mock Live API and mock OBS:
 
+- launches OBS immediately when the watcher starts (without blocking idle polling) and does not launch a second OBS when it is already running
 - waits through the loading screen, prepares OBS during it (warm-up) without switching scenes, switches to `lol`, records after `GameStart`
 - polls the Live API only once per recording tick
 - detects the stop flag promptly while sleeping between idle ticks

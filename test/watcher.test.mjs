@@ -18,7 +18,7 @@ async function waitFor(predicate, { timeout = 3000, interval = 10, label = 'cond
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function createHarness(t, { obsOptions = {}, shouldStop = () => false, configOverrides = {} } = {}) {
+async function createHarness(t, { obsOptions = {}, shouldStop = () => false, configOverrides = {}, controllerOptions = {} } = {}) {
   const liveServer = new MockLiveServer();
   await liveServer.listen();
   const obsServer = new MockObsServer({ password: 'test-secret', ...obsOptions });
@@ -51,7 +51,7 @@ async function createHarness(t, { obsOptions = {}, shouldStop = () => false, con
   const logger = { log: (...args) => logs.push(args.join(' ')), error: (...args) => logs.push(args.join(' ')) };
   let processRunning = false;
   let processOverride = null;
-  const obs = new ObsController(config, { logger });
+  const obs = new ObsController(config, { logger, ...controllerOptions });
   const liveClient = createLiveClient(config);
   const watcher = new CaptureWatcher({
     config,
@@ -86,6 +86,68 @@ async function createHarness(t, { obsOptions = {}, shouldStop = () => false, con
     },
   };
 }
+
+test('launches OBS at startup before a game is running, without blocking idle polling', { timeout: 10000 }, async (t) => {
+  let launchCalls = 0;
+  let releaseLaunch;
+  const launchGate = new Promise((resolve) => {
+    releaseLaunch = resolve;
+  });
+  t.after(() => releaseLaunch());
+  const h = await createHarness(t, {
+    configOverrides: { autoLaunchObs: true, idleProcessPollMs: 15 },
+    controllerOptions: {
+      isProcessRunning: async () => false,
+      launchObs: async () => {
+        launchCalls += 1;
+        await launchGate;
+        return { method: 'spawn' };
+      },
+    },
+  });
+
+  await waitFor(() => launchCalls === 1, { label: 'startup OBS launch' });
+  const requestsAtLaunch = h.liveServer.requests.length;
+  await waitFor(() => h.liveServer.requests.length >= requestsAtLaunch + 2, {
+    label: 'idle polls while the OBS launch is in flight',
+  });
+  assert.equal(h.obsServer.connections.size, 0, 'OBS should be launched without waiting for a game');
+
+  releaseLaunch();
+  await waitFor(() => h.logs.some((line) => line.includes('OBS is starting in the background at startup')), {
+    label: 'startup launch log',
+  });
+
+  h.setProcess(true);
+  h.liveServer.loading(0.036);
+  await waitFor(() => h.logs.some((line) => line.includes('OBS is ready')), {
+    label: 'loading-screen warm-up after the startup launch',
+  });
+  assert.equal(launchCalls, 1, 'loading-screen warm-up must reuse the already launched OBS');
+  assert.equal(h.obsServer.countRequests('StartRecord'), 0);
+});
+
+test('does not launch a second OBS when OBS is already running at startup', { timeout: 10000 }, async (t) => {
+  let launchCalls = 0;
+  const h = await createHarness(t, {
+    configOverrides: { autoLaunchObs: true },
+    controllerOptions: {
+      isProcessRunning: async () => true,
+      launchObs: async () => {
+        launchCalls += 1;
+        return { method: 'spawn' };
+      },
+    },
+  });
+
+  await waitFor(() => h.watcher._startupLaunch === null, { label: 'startup OBS check' });
+  assert.equal(launchCalls, 0);
+
+  h.setProcess(true);
+  h.liveServer.loading(0.036);
+  await waitFor(() => h.logs.some((line) => line.includes('OBS is ready')), { label: 'loading-screen warm-up' });
+  assert.equal(launchCalls, 0);
+});
 
 test('waits through loading screen, records on GameStart and stops when the game exits', { timeout: 10000 }, async (t) => {
   const h = await createHarness(t);

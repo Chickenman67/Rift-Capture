@@ -1,19 +1,34 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { ObsWebSocketClient } from './obs-websocket.mjs';
-import { isProcessRunning, launchObs, sleep } from './process-utils.mjs';
+import {
+  isProcessRunning as defaultIsProcessRunning,
+  launchObs as defaultLaunchObs,
+  sleep,
+} from './process-utils.mjs';
 
 /**
  * Owns the OBS WebSocket connection and optionally launches OBS when needed.
  * Emits 'event' for obs-websocket events and 'close' when an established connection drops.
  */
 export class ObsController extends EventEmitter {
-  constructor(config, { logger = console } = {}) {
+  constructor(
+    config,
+    {
+      logger = console,
+      isProcessRunning = defaultIsProcessRunning,
+      launchObs = defaultLaunchObs,
+    } = {},
+  ) {
     super();
     this.config = config;
     this.logger = logger;
+    this._isProcessRunning = isProcessRunning;
+    this._launchObs = launchObs;
     this.client = null;
     this._connecting = null;
+    this._ensuring = null;
+    this._launching = null;
   }
 
   get isConnected() {
@@ -75,31 +90,61 @@ export class ObsController extends EventEmitter {
     return this._connecting;
   }
 
+  /**
+   * Starts OBS when auto-launch is enabled and OBS is not already running.
+   * Resolves once the launch request is accepted; callers that need to talk to OBS
+   * still use ensureConnected(), which reuses an in-flight launch.
+   */
+  launchIfNeeded() {
+    if (!this.config.autoLaunchObs) {
+      return Promise.resolve({ launched: false, alreadyRunning: false, method: null });
+    }
+    if (this._launching) return this._launching;
+    this._launching = (async () => {
+      let running = false;
+      try {
+        running = await this._isProcessRunning(this.config.obsProcessName, { fresh: true });
+      } catch {
+        running = false;
+      }
+      if (running) return { launched: false, alreadyRunning: true, method: null };
+
+      if (!this.config.obsExePath || !fs.existsSync(this.config.obsExePath)) {
+        throw new Error(`OBS executable not found at "${this.config.obsExePath}"; cannot launch OBS.`);
+      }
+      this._log('OBS is not running; launching OBS as Administrator (please approve the Windows UAC prompt)...');
+      const launched = await this._launchObs(this.config.obsExePath, {
+        minimizeToTray: this.config.minimizeObsToTray,
+      });
+      if (launched.method === 'runas') {
+        this._log('OBS was launched through Windows elevation (UAC).');
+      }
+      return { launched: true, alreadyRunning: false, method: launched.method };
+    })().finally(() => {
+      this._launching = null;
+    });
+    return this._launching;
+  }
+
   /** Connects to OBS, launching it first when allowed and it is not running. */
-  async ensureConnected() {
-    if (this.client?.connected) return this.client;
+  ensureConnected() {
+    if (this.client?.connected) return Promise.resolve(this.client);
+    if (this._ensuring) return this._ensuring;
+    this._ensuring = this._ensureConnected().finally(() => {
+      this._ensuring = null;
+    });
+    return this._ensuring;
+  }
+
+  async _ensureConnected() {
     try {
       return await this.connectExisting();
     } catch (firstError) {
       if (!this.config.autoLaunchObs) throw firstError;
 
-      let running = false;
-      try {
-        running = await isProcessRunning(this.config.obsProcessName);
-      } catch {
-        running = false;
-      }
-
-      if (!running) {
-        if (!this.config.obsExePath || !fs.existsSync(this.config.obsExePath)) {
-          throw new Error(`OBS executable not found at "${this.config.obsExePath}"; cannot launch OBS.`);
-        }
-        this._log(`OBS is not running; launching OBS as Administrator (please approve the Windows UAC prompt)...`);
-        const launched = await launchObs(this.config.obsExePath, { minimizeToTray: this.config.minimizeObsToTray });
-        if (launched.method === 'runas') {
-          this._log('OBS was launched through Windows elevation (UAC).');
-        }
-      } else {
+      // Reuse an in-flight startup pre-launch instead of issuing a second launch.
+      const launch = await this.launchIfNeeded();
+      if (launch.alreadyRunning) {
         this._log('OBS is running but its WebSocket server is not reachable yet; waiting...');
       }
 

@@ -254,6 +254,12 @@ function Update-StateFromMessage {
     Set-Status 'STARTING OBS' $script:C_Amber 'OBS launch requested - approve the UAC prompt if Windows shows one'
     return
   }
+  if ($msg -match 'OBS is starting in the background at startup') {
+    if ($script:stateTitle -eq 'ARMED' -or $script:stateTitle -eq 'STARTING OBS') {
+      Set-Status 'ARMED' $script:C_Teal 'OBS is starting in the background - waiting for League of Legends to start...'
+    }
+    return
+  }
   if ($msg -match 'OBS is running but its WebSocket server is not reachable') {
     Set-Status 'STARTING OBS' $script:C_Amber 'Waiting for OBS WebSocket to respond...'
     return
