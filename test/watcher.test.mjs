@@ -197,7 +197,12 @@ test('polls the Live API only once per recording tick', { timeout: 10000 }, asyn
 test('detects the stop flag promptly while sleeping between idle ticks', { timeout: 10000 }, async (t) => {
   let stopFlagged = false;
   const h = await createHarness(t, {
-    shouldStop: () => stopFlagged,
+    // Mimic the real watcher.stop file: reading the flag consumes it.
+    shouldStop: () => {
+      if (!stopFlagged) return false;
+      stopFlagged = false;
+      return true;
+    },
     configOverrides: { idleProcessPollMs: 3000 },
   });
   await waitFor(() => h.liveServer.requests.length >= 2, { label: 'idle poll' });

@@ -115,6 +115,19 @@ export class CaptureWatcher {
   }
 
   /**
+   * Checks the injected stop flag and latches it. The real flag file is deleted when
+   * read, so a second check would otherwise see false and keep the loop alive.
+   */
+  _checkStop() {
+    if (this._stopping) return true;
+    if (this.shouldStop()) {
+      this._stopping = true;
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Sleeps between ticks, but wakes early for OBS events/stop requests and checks the
    * stop flag at least every STOP_CHECK_INTERVAL_MS so idle shutdown is picked up quickly.
    */
@@ -124,7 +137,7 @@ export class CaptureWatcher {
       const chunk = Math.min(remaining, STOP_CHECK_INTERVAL_MS);
       const woken = await this._sleep(chunk);
       if (woken) return;
-      if (this.shouldStop()) return;
+      if (this._checkStop()) return;
       remaining -= chunk;
     }
   }
@@ -175,7 +188,7 @@ export class CaptureWatcher {
   async run() {
     this.log('Watcher armed. Waiting for a Summoner\'s Rift game to start...');
     this._launchObsAtStartup();
-    while (!this._stopping && !this.shouldStop()) {
+    while (!this._checkStop()) {
       let delay;
       this._tickPromise = this.tick();
       try {
@@ -186,7 +199,7 @@ export class CaptureWatcher {
       } finally {
         this._tickPromise = null;
       }
-      if (this._stopping || this.shouldStop()) break;
+      if (this._checkStop()) break;
       await this._waitBeforeNextTick(Math.max(1, delay));
     }
     await this.stop();
